@@ -14,6 +14,49 @@ import unittest
 
 
 class PanelJsSyntaxTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_recent_limit_is_local_and_preserves_full_list(self):
+        from codex_autoresume.control import PANEL_HTML
+        js = PANEL_HTML[PANEL_HTML.index("var recentLimit="):PANEL_HTML.index("function refresh(){")]
+        script = """
+const threads = Array.from({length:25}, (_,i)=>i);
+const menu={}, trigger={focus(){}};
+const document={getElementById:()=>trigger,querySelector:()=>menu};
+function ddClose(){}
+let saved, refreshes=0;
+const localStorage = {getItem:()=>saved, setItem:(k,v)=>{saved=v}};
+function refresh(){refreshes++}
+function load(){
+""" + js + """
+return {recentThreads,setRecentLimit}}
+const panel = load(), initial = panel.recentThreads(threads);
+if((menu.innerHTML.match(/role="option"/g)||[]).length!==4)throw Error("options");
+panel.setRecentLimit(10);
+if(trigger.textContent!==10 || !menu.innerHTML.includes('aria-selected="true" onclick="setRecentLimit(10)"'))throw Error("selection");
+console.log(JSON.stringify([initial,load().recentThreads(threads).length,
+                            refreshes,threads.length]));
+"""
+        result = json.loads(subprocess.check_output(["node", "-e", script]))
+        self.assertEqual(result, [list(range(5)), 10, 1, 25])
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_quota_rings_show_remaining_and_keep_warning_colors(self):
+        from codex_autoresume.control import PANEL_HTML
+        js = PANEL_HTML.split("function lerp(", 1)[1].split("function etaTime(", 1)[0]
+        script = "function lerp(" + js + """
+function L(key){return {quotaLeft:"left", reset:"Resets"}[key]}
+console.log(JSON.stringify([68,12,0,98,100,null].map(x=>ring(x,"5h","12:10"))))
+"""
+        rows = json.loads(subprocess.check_output(["node", "-e", script]))
+        for row, remaining in zip(rows, [32, 88, 100, 2, 0]):
+            self.assertIn('--p:%d"' % remaining, row)
+            self.assertIn(str(remaining) + '%<small>left</small>', row)
+            self.assertIn("Resets 12:10", row)
+        self.assertIn("rgb(16,163,127)", rows[2])
+        self.assertIn("rgb(229,83,75)", rows[4])
+        self.assertIn(">--</div>", rows[5])
+        self.assertNotIn("%<small>", rows[5])
+
     def test_script_parses(self):
         from codex_autoresume.control import PANEL_HTML
         node = shutil.which("node")

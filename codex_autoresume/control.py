@@ -209,8 +209,9 @@ mask-image:radial-gradient(closest-side,#0000 calc(100% - 9.68px),#000 calc(100%
 mask-composite:intersect}
 .ring .rcap{position:absolute;width:9.68px;height:9.68px;border-radius:50%}
 .ring .pct{position:absolute;inset:0;display:flex;align-items:center;
-justify-content:center;font-size:16px;font-weight:700;
+flex-direction:column;justify-content:center;font-size:16px;font-weight:700;
 font-variant-numeric:tabular-nums}
+.ring .pct small{font-size:11px;font-weight:500;color:var(--dim)}
 .ringlbl{font-size:12px;color:var(--dim)}
 .ringreset{font-size:10.5px;color:var(--dim);text-align:center;line-height:1.35}
 .hinfo{min-width:0;display:flex;flex-direction:column;gap:7px}
@@ -311,6 +312,9 @@ border-radius:8px}
 text-transform:uppercase;letter-spacing:1px;margin:18px 2px 10px}
 .sect:after{content:"";flex:1;height:1px;
 background:linear-gradient(90deg,var(--line),transparent)}
+#recentLimit{letter-spacing:normal;text-transform:none}
+#recentLimit .ddbtn{min-width:58px;padding-block:3px}
+#recentLimit .ddmenu{min-width:76px}
 .tcard{position:relative;background:var(--glass-soft);border:1px solid var(--glass-brd-soft);border-radius:16px;
 padding:13px 16px;margin-bottom:10px;box-shadow:var(--glass-hi),var(--glass-shadow-sm);
 -webkit-backdrop-filter:blur(16px) saturate(150%);backdrop-filter:blur(16px) saturate(150%);
@@ -554,7 +558,13 @@ button:hover,.tcard:hover{transform:none}}
  </div>
 </div>
 </div>
-<div class="sect" data-i18n="recent">Recent conversations</div>
+<div class="sect"><span data-i18n="recent">Recent conversations</span>
+<span id="recentCountLabel" data-i18n="showRecent">Show</span>
+<div id="recentLimit" class="dd">
+<button id="recentValue" type="button" class="ddbtn" aria-haspopup="listbox"
+ aria-labelledby="recentCountLabel recentValue" onclick="ddToggle(this)">5</button>
+<div class="ddmenu" role="listbox" aria-labelledby="recentCountLabel"></div>
+</div></div>
 <div id="threads"></div>
 <div class="foot" id="foot"></div>
 <div id="updOverlay" onclick="if(event.target===this)closeUpdate()">
@@ -571,11 +581,11 @@ var eff=["","none","minimal","low","medium","high","xhigh"];
 var LNG="en";try{LNG=localStorage.getItem("cglang")||"en"}catch(e){}if(LNG!=="zh"&&LNG!=="en")LNG="en";
 var I18N={
 zh:{title:"Codex 守护",sub:"额度重置后自动继续任务 · 仅本机",langTip:"语言：中文（点击切换）",loading:"加载中…",theme:"主题",themeAuto:"自动跟随系统",themeLight:"浅色",themeDark:"深色",
-w5:"5 小时窗口",wk:"周窗口",reset:"重置",status:"使用状态",limited:"额度受限",
+w5:"5 小时窗口",wk:"周窗口",quotaLeft:"剩余",reset:"重置",status:"使用状态",limited:"额度受限",
 avail:"✓ 可正常使用",unknown:"状态未知",eta5:"5h 额度预估耗尽",etaw:"周额度预估耗尽",weeklyfirst:"周额度先重置",
 credits:"重置赠送",forecast:"预告",landed:"到账",
-news:"动态",logs:"日志",logWin:"近 7 天",logEmpty:"暂无日志",newsEmpty:"暂无动态（近 48 小时）",pauseAll:"全部暂停",resumeAll:"全部继续",
-recent:"近期会话",
+news:"动态",logs:"日志",logWin:"近 7 天",logEmpty:"暂无日志",newsEmpty:"暂无动态（近 48 小时）",pauseAll:"暂停守护",resumeAll:"恢复守护",
+recent:"近期会话",showRecent:"显示数量",
 noThread:"暂无近期会话——在 Codex 里打开一个对话，面板会自动刷新",
 guard:"守护",weekly:"跨周",card:"重置卡",noneC:"（无）",creditsExpTip:"所有重置赠送中最早到期的一张（到期即作废）",
 acctOther:"其他账号",acctOtherTip:"该会话属于另一个工作空间；面板额度与兑卡来自当前读取的账号",
@@ -618,12 +628,12 @@ updTitle:"发现新版本",updTip:"可升级到 v",updNote:"守护进程会自�
 logoTip:"检查更新",updChecking:"正在检查更新…",updCurrent:"已是最新版本 v",updFound:"发现新版本 v",updCheckFail:"检查更新失败：",updCheckFailTip:"更新检查失败，点击重试",updOff:"更新检查已关闭",
 footer:"打开方式：侧栏输入 <code>http://127.0.0.1:8765</code>（推荐，不消耗额度）· 完整说明见插件 README"},
 en:{title:"Codex Guard",sub:"Auto-continue conversations after quota resets",
-langTip:"Language: English (click to switch)",loading:"Loading…",theme:"Theme",themeAuto:"Follow system",themeLight:"Light",themeDark:"Dark",w5:"5h window",wk:"Weekly",reset:"Resets",
+langTip:"Language: English (click to switch)",loading:"Loading…",theme:"Theme",themeAuto:"Follow system",themeLight:"Light",themeDark:"Dark",w5:"5h window",wk:"Weekly",quotaLeft:"left",reset:"Resets",
 status:"Usage",limited:"Limited",avail:"✓ Available",unknown:"Unknown",
 eta5:"5h quota ETA",etaw:"Weekly quota ETA",weeklyfirst:"Weekly resets first",
 credits:"Reset credits",forecast:"Forecast",landed:"Landed",
-news:"News",logs:"Log",logWin:"last 7 days",logEmpty:"No log entries yet",newsEmpty:"No news in the last 48h",pauseAll:"Pause all",resumeAll:"Resume all",
-recent:"Recent conversations",
+news:"News",logs:"Log",logWin:"last 7 days",logEmpty:"No log entries yet",newsEmpty:"No news in the last 48h",pauseAll:"Pause guard",resumeAll:"Resume guard",
+recent:"Recent conversations",showRecent:"Show",
 noThread:"No recent conversations — open one in Codex; the panel refreshes automatically",
 guard:"Auto-resume",weekly:"Weekly",card:"Credits",noneC:"(none)",
 acctOther:"Other account",acctOtherTip:"This thread belongs to another workspace; the panel quota and credits come from the account the guard reads",
@@ -662,8 +672,8 @@ goalOK:"✓ auto-continued",uiaOK:"✓ Continue clicked",contOK:"✓ continued",
 errConn:"Cannot reach guard daemon: ",errTimeout:"request timed out (8s)",
 errFail:"connection failed",
 errHint:". The panel retries every 15s; if this persists, start the daemon: ",
-upd:"Saved",restored:"Prompt reset to default",pauseOK:"Paused all",
-resumeOK:"Resumed all",
+upd:"Saved",restored:"Prompt reset to default",pauseOK:"Guard paused",
+resumeOK:"Guard resumed",
 updTitle:"Update available",updTip:"Update available: v",updNote:"The guard will update its code and restart. Conversations and quota are unaffected; this panel reconnects automatically.",updCancel:"Later",updGo:"Update & restart",updStarting:"Preparing update…",updRestarting:"Updating and restarting the guard; this panel reconnects automatically…",updFailed:"Update could not start: ",updLastFail:"Last update did not finish: ",updSlow:"This is taking longer than usual — check update.log or restart the daemon manually.",
 logoTip:"Check for updates",updChecking:"Checking for updates…",updCurrent:"Up to date: v",updFound:"New version available: v",updCheckFail:"Update check failed: ",updCheckFailTip:"Update check failed — click to retry",updOff:"Update checks are disabled",
 footer:"Open: type <code>http://127.0.0.1:8765</code> in the sidebar (recommended, no quota cost) · full docs in the plugin README"}};
@@ -693,10 +703,12 @@ function ringRGB(p){
 function ringColor(p){var c=ringRGB(p);return "rgb("+c[0]+","+c[1]+","+c[2]+")"}
 function ringTint(c,toward,t){
  return [lerp(c[0],toward[0],t),lerp(c[1],toward[1],t),lerp(c[2],toward[2],t)]}
-function ring(pct,label,reset){
- var p=(pct===null||pct===undefined)?0:Math.max(0,Math.min(100,pct));
- var base=ringRGB(p),hi=ringTint(base,[255,255,255],.42);
- var lo="rgb("+hi.join(",")+")",col=ringColor(p);
+function ring(usedPct,label,reset){
+ var known=Number.isFinite(usedPct);
+ var used=known?Math.max(0,Math.min(100,usedPct)):0;
+ var p=known?Math.round((100-used)*100)/100:0;
+ var base=ringRGB(used),hi=ringTint(base,[255,255,255],.42);
+ var lo="rgb("+hi.join(",")+")",col=known?ringColor(used):"var(--dim)";
  /* the ramp follows the arc: 0% of the fill is the pale tint, the tip is
     the level's own color, so the gradient encodes progress instead of
     an arbitrary top-to-bottom direction */
@@ -711,7 +723,8 @@ function ring(pct,label,reset){
  '<div class="rarc" style="background:'+grad+'"></div>'+
  (p>0?cap(0,lo):"")+
  (p>0?cap(p*3.6,col):"")+
- '<div class="pct" style="color:'+col+'">'+fmt(pct)+"%</div></div>"+
+ '<div class="pct" style="color:'+col+'">'+
+ (known?p+'%<small>'+L("quotaLeft")+'</small>':'--')+'</div></div>'+
  '<div class="ringlbl">'+label+"</div>"+
  (reset?'<div class="ringreset">'+L("reset")+" "+reset+"</div>":"")+"</div>"}
 function etaTime(v){return (typeof v==="number")?fmtMDHM(v):fmtISO(v)}
@@ -742,16 +755,18 @@ esc(ms[k].id)+'" data-l="'+esc(ms[k].name)+
 '<span class="nm">'+esc(ms[k].name)+"</span></div>"}
 return o}
 function ddClose(){var os=document.querySelectorAll(".dd.open");
-for(var i=0;i<os.length;i++){os[i].classList.remove("open")}
+for(var i=0;i<os.length;i++){os[i].classList.remove("open");
+ os[i].querySelector(".ddbtn").setAttribute("aria-expanded","false")}
 var hs=document.querySelectorAll(".tcard.ddhost");
 for(var j=0;j<hs.length;j++){hs[j].classList.remove("ddhost")}}
 function ddToggle(btn){var dd=btn.closest?btn.closest(".dd"):null;
 if(!dd||dd.classList.contains("dis"))return;
 var was=dd.classList.contains("open");ddClose();
-if(!was){dd.classList.add("open");
+if(!was){dd.classList.add("open");btn.setAttribute("aria-expanded","true");
 var card=dd.closest(".tcard");if(card)card.classList.add("ddhost");
 var menu=dd.querySelector(".ddmenu"),sel=menu&&menu.querySelector(".ddopt.sel");
 if(menu){
+menu.classList.remove("up","right");
 if(menu.getBoundingClientRect().bottom>window.innerHeight-6)menu.classList.add("up");
 if(menu.getBoundingClientRect().right>window.innerWidth-6)menu.classList.add("right");
 if(sel){var mr=menu.getBoundingClientRect(),sr=sel.getBoundingClientRect();
@@ -762,7 +777,7 @@ var opts=dd.querySelectorAll(".ddopt");
 for(var i=0;i<opts.length;i++){opts[i].classList.toggle("sel",opts[i]===opt)}
 var bt=dd.querySelector(".ddbtn");
 if(bt){bt.textContent=opt.getAttribute("data-l")||opt.textContent}
-dd.classList.remove("open");
+dd.classList.remove("open");if(bt)bt.setAttribute("aria-expanded","false");
 var o={};o[key]=opt.getAttribute("data-v")||"";
 setT(dd.getAttribute("data-tid"),o)}
 document.addEventListener("click",function(e){
@@ -1050,6 +1065,7 @@ document.addEventListener("pointerdown",function(e){
 if(e.target&&e.target.closest&&e.target.closest("#threads")){
 window.__pressing=true;window.__interactUntil=Date.now()+THREADS_HOLD_MS}},true);
 document.addEventListener("pointerup",function(){
+if(!window.__pressing)return;
 window.__pressing=false;window.__interactUntil=Date.now()+THREADS_HOLD_MS},true);
 document.addEventListener("pointercancel",function(){window.__pressing=false},true);
 /* the card list may be frozen while the user types or drags; account-level
@@ -1408,6 +1424,27 @@ function cancelDrag(st){
    else box.appendChild(ph)})}
  placeDragCard(st)}
 document.addEventListener("pointerdown",onGripDown,{passive:false});
+var recentLimit=5,recentOptions=[5,10,15,25];
+try{var savedCount=Number(localStorage.getItem("cgRecentLimit"));
+ if(recentOptions.indexOf(savedCount)>=0)recentLimit=savedCount}catch(e){}
+function recentThreads(threads){
+ return (threads||[]).slice(0,recentLimit)}
+function setRecentLimit(value){
+ recentLimit=value;
+ try{localStorage.setItem("cgRecentLimit",value)}catch(e){}
+ ddClose();
+ renderRecentLimit();
+ document.getElementById("recentValue").focus();
+ refresh()}
+function renderRecentLimit(){
+ document.getElementById("recentValue").textContent=recentLimit;
+ document.querySelector("#recentLimit .ddmenu").innerHTML=recentOptions.map(function(n){
+  var selected=n===recentLimit;
+  return '<div class="ddopt'+(selected?' sel':'')+'" role="option" tabindex="0"'+
+   ' aria-selected="'+selected+'" onclick="setRecentLimit('+n+')">'+
+   '<span class="ck">✓</span><span class="nm">'+n+'</span></div>'
+ }).join("")}
+renderRecentLimit();
 function refresh(){
 var epoch=window.__orderEpoch||0;
 return api("/api/status").then(function(s){
@@ -1453,7 +1490,7 @@ document.getElementById("chips").innerHTML=
 s.dry_run?'<span class="chip dry">DRY-RUN</span>':"";
 var defp=s.default_prompt||"";
 var rows="";
-var ts=s.threads||[];
+var ts=recentThreads(s.threads);
 var hadPin=ts.some(function(x){return x.ui_pin});
 var splitDone=false;
 for(var i=0;i<ts.length;i++){
