@@ -594,6 +594,7 @@ g_paused:"已暂停",g_blocked:"受阻",g_complete:"已完成",
 phWatching:"守护中",phQuota:"等待额度",phApp:"等待应用",phCapacity:"等待容量",phBudget:"等待预算",phRunning:"运行中",phDelivered:"已续跑",phStage:"阶段完成",phCompleted:"✓ 已完成",phPaused:"已暂停",phStopped:"已停止",phBlocked:"受阻",phOff:"未守护",
 phTipWatching:"守护已开启，等待下一次中断；当前没有需要续跑的内容。",
 phTipOff:"守护已关闭：额度重置后不会自动继续这个会话。",
+phReserve:"额度保护",phTipReserve:"已达到预留比例。启用钩子后，会话在工具执行完时等待两个额度窗口恢复。",
 phTipQuota:"额度窗口已耗尽，重置后会自动继续。",
 phTipApp:"额度已恢复，但 Codex 应用正持有该会话；在应用里打开这个对话（或点继续）后守护会自动接上。",
 phTipCapacity:"模型容量不足，守护会自动重试。",
@@ -641,6 +642,7 @@ g_paused:"paused",g_blocked:"blocked",g_complete:"complete",
 phWatching:"Watching",phQuota:"Waiting for quota",phApp:"Waiting for app",phCapacity:"Waiting for capacity",phBudget:"Waiting for budget",phRunning:"Running",phDelivered:"Resumed",phStage:"Stage done",phCompleted:"✓ Completed",phPaused:"Paused",phStopped:"Stopped",phBlocked:"Blocked",phOff:"Auto-resume off",
 phTipWatching:"Guard is on. Waiting for the next interruption; nothing to resume right now.",
 phTipOff:"Auto-resume is off: this conversation will not continue automatically when the quota resets.",
+phReserve:"Quota reserve",phTipReserve:"With the hook enabled, turns wait after tool calls until both windows recover.",
 phTipQuota:"Parked until the quota window resets; the guard continues automatically.",
 phTipApp:"Quota is back, but the Codex app holds this thread; open that conversation in the app (or click Continue) and the guard picks it up.",
 phTipCapacity:"The model is at capacity; the guard retries automatically.",
@@ -1078,6 +1080,7 @@ if(!p){
 var r=t.phase_reason||"";
 if(p==="watching")return{label:L("phWatching"),cls:"dim",tip:L("phTipWatching")};
 if(p==="waiting"){
+ if(r==="reserve")return{label:L("phReserve"),cls:"warn",tip:L("phTipReserve")};
  if(r==="app")return{label:L("phApp"),cls:"warn",tip:L("phTipApp")};
  if(r==="capacity")return{label:L("phCapacity"),cls:"warn",tip:L("phTipCapacity")};
  if(r==="budget")return{label:L("phBudget"),cls:"warn",tip:L("phTipBudget")};

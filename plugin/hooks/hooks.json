@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "codex-autoresume-hold",
+            "timeout": 700000
+          }
+        ]
+      }
+    ]
+  }
+}

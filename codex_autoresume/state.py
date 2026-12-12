@@ -21,6 +21,8 @@ class StateError(Exception):
 class ThreadState:
     tracked: bool = False
     manual: bool = False                # armed explicitly via `watch`/UI
+    # None = open, 0 = low quota without a known reset time.
+    reserve_until: int | None = None
     is_goal: bool = False
     # per-thread overrides set from the control UI (state-level; merged over
     # config threads table)

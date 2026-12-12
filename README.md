@@ -1,5 +1,7 @@
 # Codex Guard
 
+**Local extension · 本地扩展** — [Pause at 2% remaining / 剩余 2% 时原地等待](docs/quota-reserve.md)
+
 <p align="center">
   <b>Unattended auto-continue for OpenAI Codex.<br>
   额度重置后自动继续任务 —— 无人值守的 Codex 守护。</b>

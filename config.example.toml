@@ -19,6 +19,9 @@ enabled = true
 # Leave empty for ~/.codex (CODEX_HOME is respected).
 # codex_home = ""
 
+# Hold guarded turns after tool calls when either window has this % left.
+# Requires the bundled plugin hook and daemon. Set 0 to disable.
+reserve_percent = 2
 poll_interval_sec = 30
 jitter_sec = 45                 # random extra delay (avoid burst resumes)
 min_resume_interval_sec = 180   # per-thread spacing between attempts

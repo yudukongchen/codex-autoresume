@@ -57,6 +57,7 @@ DEFAULTS: dict[str, Any] = {
         # empty -> ~/.codex-autoresume
         "state_dir": "",
         "poll_interval_sec": 30,
+        "reserve_percent": 2,
         # extra wait after a parsed reset time before resuming: quota
         # windows do not roll on the exact minute, give them room
         # random extra wait (0..N) to avoid thundering-herd on shared resets
@@ -261,6 +262,9 @@ def _validate(cfg: dict) -> None:
         raise ConfigError("general.weekly_resume must be off|per-thread|all")
     if cfg["resume"]["mode"] not in ("exec", "queue"):
         raise ConfigError("resume.mode must be exec|queue")
+    reserve = g["reserve_percent"]
+    if type(reserve) is not int or not 0 <= reserve < 100:
+        raise ConfigError("general.reserve_percent must be an integer from 0 to 99")
     if g["poll_interval_sec"] < 5:
         raise ConfigError("general.poll_interval_sec must be >= 5")
     if g["max_concurrent_resumes"] < 1:

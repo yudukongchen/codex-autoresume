@@ -20,6 +20,7 @@ from .detect import detect
 from .planner import (RETRY_BACKOFF_CAP_SEC, plan_for_thread,
                       pick_fallback_model, merge_settings)
 from .ratelimits import AppServerClient, QuotaSnapshot, RateLimitError
+from .reserve import update_holds
 from .resume import (ResumeOutcome, build_exec_resume_command,
                      build_probe_command, build_queue_command,
                      classify_output, run_command)
@@ -225,6 +226,7 @@ class Daemon:
 
     def _sleep_seconds(self) -> float:
         interval = float(self.cfg["general"]["poll_interval_sec"])
+        interval = min(interval, max(5.0, self._snapshot_interval()))
         now = _now()
         for t in self.state.threads.values():
             if t.next_wake_iso:
@@ -470,6 +472,9 @@ class Daemon:
         self._reconcile_limit(raw)
         self._note_limit_evidence(live_events, raw)
         snapshot = self._effective_snapshot(raw)
+        if update_holds(self.state, self.cfg, snapshot, now.timestamp()):
+            # Publish before slow work. The hook reads this atomic state file.
+            save_state(self.state)
         self._maybe_consume_reset_card(snapshot)
 
         # goal status is current state: a USER-GUARDED goal that is (again)
@@ -533,6 +538,7 @@ class Daemon:
             if decision.action == "untrack":
                 t.tracked = False
                 t.manual = False
+                t.reserve_until = None
                 t.next_wake_iso = None
                 t.phase = "stopped"
                 t.phase_reason = "weekly"
@@ -541,7 +547,7 @@ class Daemon:
                 log.info("stopped guarding %s: %s", thread_id[:8],
                          decision.reason)
                 continue
-            if decision.action == "due":
+            if decision.action == "due" and t.reserve_until is None:
                 # exec resume does NOT inherit the thread's model/effort by
                 # itself (it falls back to config defaults); pass the
                 # thread's recorded settings through for fidelity
@@ -567,7 +573,8 @@ class Daemon:
         if self._active_limit() is None:
             for tid, s in stopped.items():
                 th = self.state.threads.get(tid)
-                if th is None or not th.tracked or th.is_goal:
+                if (th is None or not th.tracked or th.is_goal
+                        or th.reserve_until is not None):
                     continue
                 if (max_stop_age_h > 0 and s.stopped_at is not None
                         and now.timestamp() - s.stopped_at
@@ -752,6 +759,8 @@ class Daemon:
             return "completed", "goal"
         if goal_status == "paused":
             return "paused", "goal"
+        if t.reserve_until is not None:
+            return "waiting", "reserve"
         # live evidence outranks a stale waiting state: the app may still
         # report usage_limited while it runs the resumed turn under a
         # chained rollout id, and the guard's own resume is in flight while
@@ -936,6 +945,12 @@ class Daemon:
         deadline, probe more often so the resume starts promptly.
         """
         base = float(self.cfg["limits_probe"]["poll_sec"])
+        floor = self.cfg["general"]["reserve_percent"]
+        if floor and self._snapshot and self.state and any(
+                t.manual and t.tracked for t in self.state.threads.values()) and any(
+                w.used_percent is not None and 95 - floor <= w.used_percent < 100 - floor
+                for w in (self._snapshot.primary, self._snapshot.secondary)):
+            base = min(base, 15.0)
         lim = self._active_limit()
         if lim is not None:
             remain = (lim[1] - _now()).total_seconds()
