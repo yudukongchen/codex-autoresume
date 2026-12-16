@@ -305,7 +305,15 @@ def _save_state_locked(st: WatcherState) -> None:
     tmp = st.state_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, st.state_path)
+    # Windows readers can briefly deny delete sharing during atomic replacement.
+    for delay in (0.05, 0.15, 0.4, None):
+        try:
+            os.replace(tmp, st.state_path)
+            break
+        except PermissionError:
+            if delay is None:
+                raise
+            time.sleep(delay)
 
 
 class InstanceLock:
@@ -322,9 +330,9 @@ class InstanceLock:
                 age = time.time() - os.path.getmtime(self.path)
                 with open(self.path, encoding="utf-8") as f:
                     pid = f.read().strip()
-                if age > LOCK_STALE_SEC:
-                    os.unlink(self.path)      # stale holder died
-                elif pid and not _pid_alive(pid):
+                if pid.isdecimal() and not _pid_alive(pid):
+                    os.unlink(self.path)
+                elif not pid.isdecimal() and age > LOCK_STALE_SEC:
                     os.unlink(self.path)
             except OSError:
                 pass
@@ -359,9 +367,11 @@ def _pid_alive(pid_s: str) -> bool:
             k32 = ctypes.windll.kernel32
             SYNCHRONIZE = 0x00100000
             WAIT_TIMEOUT = 0x102
+            k32.OpenProcess.restype = ctypes.c_void_p
             h = k32.OpenProcess(SYNCHRONIZE, False, pid)
             if not h:
-                return False
+                return k32.GetLastError() == 5  # access denied is not a dead PID
+            h = ctypes.c_void_p(h)
             try:
                 return k32.WaitForSingleObject(h, 0) == WAIT_TIMEOUT
             finally:

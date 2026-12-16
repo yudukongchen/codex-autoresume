@@ -63,7 +63,7 @@ class ReserveTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as root, \
                 patch("codex_autoresume.daemon.CodexState") as db, \
-                patch("codex_autoresume.daemon.find_codex_bin"), \
+                patch("codex_autoresume.daemon.find_codex_bin", return_value=__file__), \
                 patch("codex_autoresume.daemon.detect", return_value=[]):
             self.cfg["general"]["state_dir"] = root
             d = Daemon(self.cfg)

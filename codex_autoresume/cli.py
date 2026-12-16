@@ -294,6 +294,30 @@ def cmd_uninstall(args) -> int:
     return 0
 
 
+def cmd_health(args) -> int:
+    """Read only the local watcher's heartbeat; never spawn a Codex client."""
+    import urllib.request
+    cap = _load(args)["control_api"]
+    if not cap["enabled"]:
+        print("Control API disabled / 控制接口已关闭")
+        return 2
+    host = _probe_host(cap["host"])
+    if ":" in host and not host.startswith("["):
+        host = "[" + host + "]"
+    url = "http://%s:%d/api/health" % (host, cap["port"])
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=4) as r:
+            data = json.load(r)
+        if not isinstance(data, dict) or "status" not in data:
+            raise ValueError()
+    except (OSError, ValueError):
+        print("Health endpoint unavailable / 无法连接健康检查接口")
+        return 1
+    print(json.dumps(data))
+    return 0 if data["status"] in ("ok", "paused") else 1
+
+
 def cmd_doctor(args) -> int:
     cfg = _load(args)
     ok = True
@@ -382,6 +406,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("status", help="show tracked threads and quota / 显示已守护线程与额度",
                        parents=[common])
     s.set_defaults(fn=cmd_status)
+    health = sub.add_parser("health", parents=[common],
+                            help="check watcher heartbeat / 检查守护进程心跳")
+    health.set_defaults(fn=cmd_health)
 
     w = sub.add_parser("watch", help="arm a thread for auto-continue / 为一个线程开启自动继续",
                        parents=[common])

@@ -517,6 +517,7 @@ button:hover,.tcard:hover{transform:none}}
  <path d="M12 3.4 19.4 7.7v8.6L12 20.6 4.6 16.3V7.7Z" stroke="#fff" stroke-width="2"
  stroke-linejoin="round"/><path d="M9.8 8.4 15.8 12 9.8 15.6Z" fill="#fff"/></svg></button><span class="upddot" id="updDot"></span></div>
  <div><div class="hrow"><h1 data-i18n="title">Codex Guard</h1><span class="ver">v__CXR_VERSION__</span></div><div class="sub" data-i18n="sub">Auto-continue conversations after quota resets</div></div>
+ <span id="guardHealth" role="status" style="font-size:12px;color:var(--warn)" hidden></span>
  <div class="hright" id="chips"></div>
  <button class="btn-mini theme" id="themeBtn" data-mode="auto" onclick="cycleTheme()"><svg class="ic-auto" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.2"/><path d="M12 3.8a8.2 8.2 0 0 1 0 16.4Z" fill="currentColor" stroke="none"/></svg><svg class="ic-sun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.9v2.2M12 18.9v2.2M2.9 12h2.2M18.9 12h2.2M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"/></svg><svg class="ic-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20.4 14.2A8.6 8.6 0 0 1 9.8 3.6 8.6 8.6 0 1 0 20.4 14.2Z"/></svg></button>
  <button class="btn-mini icon" id="langBtn" onclick="toggleLang()" aria-label="Language"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.4"/><path d="M3.6 12h16.8M12 3.6c2.5 2.3 3.8 5.1 3.8 8.4s-1.3 6.1-3.8 8.4c-2.5-2.3-3.8-5.1-3.8-8.4s1.3-6.1 3.8-8.4Z"/></svg></button>
@@ -1451,6 +1452,15 @@ return api("/api/status").then(function(s){
 var stale=(window.__orderEpoch||0)!==epoch||!!window.__ordering;
 if(!stale)window.__s=s;
 syncUpdateUi(s);
+var healthEl=document.getElementById("guardHealth");
+if(healthEl){
+ var h=s.health,issue=h&&h.issues[0];
+ healthEl.hidden=!h||h.status==="ok";
+ healthEl.textContent=h&&h.status==="paused" ? L("pauseOK") :
+  issue==="watch_loop_stalled" ? (LNG==="zh"?"守护无响应":"Guard stalled") :
+  issue==="starting" ? (LNG==="zh"?"守护启动中":"Starting") :
+  issue==="quota_unavailable" ? (LNG==="zh"?"额度未刷新，重试中":"Retrying quota") :
+  (LNG==="zh"?"守护重试中":"Guard retrying")}
 var q=s.quota;
 var annRows=annRowsFor(s);
 var ringrow=document.getElementById("ringrow");
@@ -1758,6 +1768,8 @@ class ControlApi:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+                elif self.path == "/api/health":
+                    self._json(api.daemon.health())
                 elif self.path == "/api/status":
                     self._json(api.status())
                 elif self.path == "/api/uia/probe":
@@ -1996,6 +2008,7 @@ class ControlApi:
             ann = {k: v for k, v in ann.items() if k != "posts"}
         return {
             "version": __version__,
+            "health": d.health() if hasattr(d, "health") else None,
             "paused": bool(st and st.paused),
             "dry_run": bool(d.cfg["general"]["dry_run"]),
             "quota": quota,

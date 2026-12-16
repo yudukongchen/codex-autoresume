@@ -9,12 +9,13 @@ import re
 import subprocess
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 from . import __version__, updater
 from .codexenv import CodexEnvError, CodexState, find_codex_bin
-from .config import (ConfigError, load_config, resolve_codex_home,
+from .config import (ConfigError, default_state_dir, load_config, resolve_codex_home,
                      resolve_state_dir, thread_config)
 from .detect import detect
 from .planner import (RETRY_BACKOFF_CAP_SEC, plan_for_thread,
@@ -72,10 +73,23 @@ def _spawn_error_tail(text: str) -> bool:
             or "FileNotFoundError" in text)
 
 
+def _trace(exc: Exception) -> str:
+    frames = " -> ".join(
+        f"{os.path.basename(frame.f_code.co_filename)}:{line}:{frame.f_code.co_name}"
+        for frame, line in traceback.walk_tb(exc.__traceback__))
+    return f"{type(exc).__name__} errno={getattr(exc, 'errno', None)} {frames}"
+
+
 class Daemon:
     def __init__(self, cfg: dict):
         self.cfg = cfg
-        self.codex_bin = find_codex_bin(cfg["general"]["codex_bin"])
+        try:
+            self.codex_bin = find_codex_bin(cfg["general"]["codex_bin"])
+        except CodexEnvError:
+            self.codex_bin = ""  # an app upgrade can temporarily remove the CLI
+        self._heartbeat = time.monotonic()
+        self._cycle_error = "starting"
+        self._quota_failed = False
         self.codex_home = resolve_codex_home(cfg)
         self.state_dir = resolve_state_dir(cfg)
         self.state_path = os.path.join(self.state_dir, "state.json")
@@ -151,6 +165,7 @@ class Daemon:
             return 3
         log.info("codex-autoresume %s starting (codex=%s home=%s)",
                  __version__, self.codex_bin, self.codex_home)
+        control = None
         try:
             self.state = load_state(self.state_path)
             self._prune_event_log()
@@ -163,7 +178,6 @@ class Daemon:
             self._refresh_codex_view_once()
             threading.Thread(target=self._refresh_codex_view_loop,
                              name="cxr-codex-view", daemon=True).start()
-            control = None
             if self.cfg["control_api"]["enabled"]:
                 from .control import ControlApi
                 control = ControlApi(self)
@@ -173,27 +187,16 @@ class Daemon:
                     log.info("control api on http://%s:%d/ (panel ready)",
                              self.cfg["control_api"]["host"],
                              self.cfg["control_api"]["port"])
-                except OSError as e:
-                    log.warning("control api failed to start: %s", e)
+                except OSError:
                     control = None
+                    if not once:
+                        raise  # let the runner retry a failed listener
+                    log.warning("control api unavailable during single tick")
             if os.name == "nt" and not once:
                 threading.Thread(target=self._repair_runner_limit,
                                  name="cxr-runner-limit",
                                  daemon=True).start()
-            first_run = not self.state.seen_sources
-            if first_run:
-                from .detect import seed_seen
-                codex = CodexState(self.codex_home)
-                # with a persisted watermark, only history at or below it
-                # is "already ingested"; newer failures happened while the
-                # daemon was down and must still be detected
-                cutoff = self.state.turns_watermark or None
-                self.state.seen_sources, self.state.turns_watermark = seed_seen(
-                    codex, self.state.seen_sources, self.state.turns_watermark,
-                    up_to=cutoff)
-                log.info("cold start: seeded %d pre-existing failures as seen "
-                         "(watermark=%d)", len(self.state.seen_sources),
-                         self.state.turns_watermark)
+            seed_pending = not self.state.seen_sources
             while True:
                 if self._update_started:
                     # the panel got its response; exit so the detached
@@ -203,26 +206,70 @@ class Daemon:
                         self._wake.wait(remain)
                     break
                 try:
+                    if seed_pending:
+                        # Retry the first scan after a database replacement.
+                        # Never start detection against unseeded history.
+                        from .detect import seed_seen
+                        st = self.state
+                        st.seen_sources, st.turns_watermark = seed_seen(
+                            CodexState(self.codex_home), st.seen_sources,
+                            st.turns_watermark, up_to=st.turns_watermark or None)
+                        seed_pending = False
                     self.tick()
-                except Exception:
-                    log.exception("tick failed")
+                except Exception as exc:
+                    reason = type(exc).__name__
+                    if self._cycle_error != reason:
+                        log.warning("watch cycle failed; retrying: %s", _trace(exc))
+                    self._cycle_error = reason
+                else:
+                    if self._cycle_error not in ("", "starting"):
+                        log.info("watch cycle recovered after %s", self._cycle_error)
+                    self._cycle_error = ""
                 save_state(self.state)
+                self._heartbeat = time.monotonic()
                 if once:
-                    break
+                    return 1 if self._cycle_error else 0
                 self._wake.wait(self._sleep_seconds())
                 self._wake.clear()
         except KeyboardInterrupt:
             log.info("interrupted; shutting down")
         finally:
-            try:
-                save_state(self.state)
-            except Exception:
-                log.exception("final state save failed")
+            if self.state is not None:
+                try:
+                    save_state(self.state)
+                except Exception as exc:
+                    log.error("final state save failed: %s", _trace(exc))
             if control:
                 control.stop()
             lock.release()
             self._resume_pool.shutdown(wait=False)
         return 0
+
+    def health(self) -> dict:
+        """A responsive HTTP listener alone does not prove the loop is alive."""
+        now = time.monotonic()
+        if not hasattr(self, "_heartbeat"):
+            return {"version": __version__, "status": "degraded", "issues": ["starting"]}
+        age = max(0, int(now - self._heartbeat))
+        quota_age = int(now - self._snapshot_at) if self._snapshot else None
+        general = self.cfg["general"]
+        probe = self.cfg["limits_probe"]
+        issues = []
+        if age > max(180, general["poll_interval_sec"] * 3):
+            issues.append("watch_loop_stalled")
+        if self._cycle_error:
+            issues.append(self._cycle_error)
+        paused = bool(self.state and self.state.paused)
+        if not paused:
+            if not self.codex_bin or not os.path.isfile(self.codex_bin):
+                issues.append("codex_missing")
+            if probe["use_app_server"] and (
+                    self._quota_failed or quota_age is None or
+                    quota_age > max(120, probe["poll_sec"] * 2 + general["poll_interval_sec"])):
+                issues.append("quota_unavailable")
+        status = "degraded" if issues else ("paused" if paused else "ok")
+        return {"version": __version__, "status": status, "issues": issues,
+                "heartbeat_age_sec": age, "quota_age_sec": quota_age}
 
     def _sleep_seconds(self) -> float:
         interval = float(self.cfg["general"]["poll_interval_sec"])
@@ -249,6 +296,9 @@ class Daemon:
         if found != self.codex_bin:
             log.info("codex binary moved: %s -> %s", self.codex_bin, found)
             self.codex_bin = found
+            self._models = None
+            self._snapshot_at = 0.0
+            self._last_spawn_fallback = 0.0
 
     def _refresh_codex_view_once(self) -> None:
         """Read the Codex view off the HTTP path; keep the last good one.
@@ -370,6 +420,8 @@ class Daemon:
             log.debug("paused; skipping tick")
             return
         self._refresh_codex_bin()
+        if not self.codex_bin or not os.path.isfile(self.codex_bin):
+            raise CodexEnvError("waiting for Codex executable")
 
         codex = CodexState(self.codex_home)
         events = detect(codex, self.state.seen_sources,
@@ -475,6 +527,9 @@ class Daemon:
         if update_holds(self.state, self.cfg, snapshot, now.timestamp()):
             # Publish before slow work. The hook reads this atomic state file.
             save_state(self.state)
+        if self._quota_failed:
+            # Preserve holds, retries and reset credits until a live read succeeds.
+            return
         self._maybe_consume_reset_card(snapshot)
 
         # goal status is current state: a USER-GUARDED goal that is (again)
@@ -1438,11 +1493,11 @@ class Daemon:
         primary source: spawning ``codex app-server`` per poll made every
         child fight the desktop app's remote-control websocket (the app
         showed constant "reconnecting to network"). The app-server path is
-        kept only as a rare fallback (at most once per 15 minutes).
+        kept only as a rare fallback (at most once per 5 minutes).
         """
         if not self.cfg["limits_probe"]["use_app_server"]:
             return None
-        if not force and self._snapshot and \
+        if not force and not self._quota_failed and self._snapshot and \
                 (time.monotonic() - self._snapshot_at) < self._snapshot_interval():
             return self._snapshot
         from .ratelimits import fetch_quota_http, fetch_quota_snapshot
@@ -1454,7 +1509,7 @@ class Daemon:
         except RateLimitError as e:
             now_mono = time.monotonic()
             last = getattr(self, "_last_spawn_fallback", 0.0)
-            if now_mono - last >= 300:
+            if not last or now_mono - last >= 300:
                 # rare fallback; guarded so it cannot fight the app's
                 # websocket on a regular cadence
                 self._last_spawn_fallback = now_mono
@@ -1468,8 +1523,15 @@ class Daemon:
                 except (RateLimitError, OSError) as e2:
                     log.warning("quota snapshot unavailable (http: %s; "
                                 "fallback: %s)", e, e2)
+                    self._quota_failed = True
+                    return None
             else:
                 log.warning("quota snapshot unavailable (http: %s)", e)
+                self._quota_failed = True
+                return None
+        if self._quota_failed:
+            log.info("quota connection restored")
+        self._quota_failed = False
         if self._snapshot is not None:
             from .usage import add_sample
             self._usage_samples = add_sample(
@@ -2719,28 +2781,21 @@ class Daemon:
 
 def main_daemon(once: bool = False, config_path: str | None = None,
                 verbose: bool = False) -> int:
+    cfg = None
     try:
         cfg = load_config(config_path)
-    except ConfigError as e:
-        msg = "config error: %s" % e
-        print(msg, flush=True)
-        # scheduled tasks swallow stdout: make fatal config errors visible
-        # in the daemon log instead of dying silently
+        return Daemon(cfg).run(once=once)
+    except Exception as exc:
+        # pythonw has no stderr. Record frames without arguments, locals,
+        # exception messages or source lines, which can contain credentials.
+        code = 2 if isinstance(exc, ConfigError) else 1
+        if code == 2:
+            print("config error: %s" % exc, flush=True)
         try:
-            from .config import resolve_state_dir, load_config as _lc
-            fallback = _lc(config_path) if config_path and \
-                os.path.exists(config_path) else None
-            state_dir = resolve_state_dir(fallback)
-        except Exception:
-            state_dir = os.path.join(os.path.expanduser("~"),
-                                     ".codex-autoresume")
-        try:
-            os.makedirs(state_dir, exist_ok=True)
-            with open(os.path.join(state_dir, "daemon.log"), "a",
-                      encoding="utf-8") as f:
-                f.write("%s FATAL %s\n" % (_now().isoformat(), msg))
+            root = resolve_state_dir(cfg) if cfg else default_state_dir()
+            os.makedirs(root, exist_ok=True)
+            with open(os.path.join(root, "daemon.log"), "a", encoding="utf-8") as f:
+                f.write(f"{_now().isoformat()} FATAL exit={code} {_trace(exc)}\n")
         except OSError:
             pass
-        return 2
-    daemon = Daemon(cfg)
-    return daemon.run(once=once)
+        return code

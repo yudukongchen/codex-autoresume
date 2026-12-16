@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -264,6 +265,23 @@ class AppServerClient:
     def _rpc(self, method: str, params: dict | None = None,
              timeout: float = CALL_TIMEOUT) -> dict:
         proc = self._ensure_proc()
+        # A deadline check alone cannot interrupt a blocked pipe read. Only
+        # terminate this client's private stdio child, never the desktop app.
+        def expire():
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+        timer = threading.Timer(timeout, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            return self._exchange(proc, method, params, timeout)
+        finally:
+            timer.cancel()
+
+    def _exchange(self, proc, method, params, timeout):
         assert proc.stdin is not None and proc.stdout is not None
         rid = self._next_id
         self._next_id += 1
