@@ -41,13 +41,20 @@ def update_holds(state: WatcherState, cfg: dict, snapshot: QuotaSnapshot | None,
     changed = False
     for tid, t in list(state.threads.items()):
         old = t.reserve_until
-        if not (enabled and t.manual and t.tracked
+        if not (enabled and t.manual and t.tracked and not t.excluded
                 and thread_config(cfg, tid)["enabled"] is not False):
             t.reserve_until = None
         elif low:
             t.reserve_until = max(old or 0, *(w.resets_at or 0 for w in low))
-        elif old is not None and recovered and snapshot.fetched_at >= old:
+            t.reserve_sample_at = max(t.reserve_sample_at, snapshot.fetched_at)
+        elif (old is not None and recovered
+              and snapshot.fetched_at > t.reserve_sample_at
+              and (now < old or snapshot.fetched_at >= old)):
+            # A refill can precede the advertised deadline. Once the deadline
+            # passes, require a post-boundary sample even on a cached poll.
             t.reserve_until = None
+        if t.reserve_until is None:
+            t.reserve_sample_at = 0.0
         if t.reserve_until != old:
             changed = True
             log.info("quota reserve %s: %s", tid[:8],
@@ -67,6 +74,8 @@ def wait_for_release(path: Path, tid: str, codex_home: str = "") -> dict:
                 aliases = CodexState(codex_home).rollout_alias_map()
                 tid = aliases.get(tid.lower(), tid)
             thread = threads.get(tid, {})
+            if waiting and (thread.get("idle_closed") or thread.get("excluded")):
+                return {"continue": False, "stopReason": "Guard expired or excluded"}
             if not (thread.get("manual") and thread.get("tracked")
                     and thread.get("reserve_until") is not None):
                 return {}

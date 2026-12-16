@@ -211,6 +211,21 @@ class TestLimitEvidence(unittest.TestCase):
         self.assertEqual(datetime.fromisoformat(t.next_wake_iso),
                          reset + LIMIT_GRACE)
 
+    def test_observed_refill_retires_matching_reset_even_with_same_deadline(self):
+        reset = self.now + timedelta(hours=1)
+        t = self.d.state.thread("t1")
+        t.tracked = True
+        t.last_kind = "usage_primary"
+        t.last_reset_at = reset.isoformat()
+        self.d._set_limit("primary", reset)
+        self.d.state.prev_primary_pct = 100
+        self.d._snapshot = self.snap(p=0, p_reset=reset)
+        self.d._record_reset_events()
+        self.d._restore_limit_evidence()
+        self.assertIsNone(self.d._active_limit())
+        self.assertIsNone(t.last_reset_at)
+        self.assertEqual(t.last_kind, "usage_primary")
+
     def test_reconcile_keeps_block_on_trailing_snapshot(self):
         # the cached snapshot still describes the SAME exhausted window
         reset = self.now + timedelta(minutes=15)

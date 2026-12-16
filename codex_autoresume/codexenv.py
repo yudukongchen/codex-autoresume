@@ -262,6 +262,16 @@ class CodexState:
                     aliases[found.lower()] = tid
         return aliases
 
+    def conversation_ids(self) -> set[str]:
+        """Top-level conversations across all projects, independent of panel paging."""
+        con = _connect_ro(self._state_db)
+        try:
+            return {row[0] for row in con.execute(
+                "SELECT id FROM threads WHERE archived = 0 "
+                "AND source NOT LIKE '%subagent%'")}
+        finally:
+            con.close()
+
     def busy_threads(self, item_fresh_sec: int = 900) -> set[str]:
         """Threads with a turn genuinely in progress.
 

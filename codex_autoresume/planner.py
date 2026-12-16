@@ -88,6 +88,8 @@ def plan_for_thread(event: InterruptionEvent,
         return Decision("skip", event.thread_id, "watcher disabled in config")
 
     settings = merge_settings(cfg, tc)
+    if tstate.guard_weekly is not None:
+        settings.weekly_enabled = tstate.guard_weekly
 
     # --- weekly window policy -------------------------------------------
     if event.kind == "usage_weekly" and not settings.weekly_enabled:

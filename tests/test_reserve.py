@@ -33,8 +33,19 @@ class ReserveTest(unittest.TestCase):
         self.assertEqual(self.sample(98, 10), 200)
         self.assertEqual(self.sample(99, 98), 500)
         self.assertEqual(self.sample(0, 98, 201), 500)
-        self.assertEqual(self.sample(0, 0, 499), 500)
+        self.assertEqual(self.sample(0, 98, 499), 500)
         self.assertIsNone(self.sample(0, 0, 500))
+
+    def test_early_refill_requires_new_valid_readings_for_both_windows(self):
+        self.assertEqual(self.sample(98, 10), 200)
+        self.assertEqual(self.sample(0, 10, 120, fetched=99), 200)
+        self.assertIsNone(self.sample(0, 10, 121))
+        self.assertEqual(self.sample(98, 10, 122), 200)
+        self.assertEqual(self.sample(0, None, 125), 200)
+        self.assertEqual(self.sample(0, 10, 130, allowed=False), 200)
+        self.assertEqual(self.sample(0, 98, 140), 500)
+        self.assertEqual(self.sample(0, 0, 150, fetched=140), 500)
+        self.assertIsNone(self.sample(97, 97, 160))
 
     def test_weekly_requires_fresh_confirmation(self):
         self.assertEqual(self.sample(3, 98), 500)
@@ -77,9 +88,11 @@ class ReserveTest(unittest.TestCase):
             db.return_value.latest_turns.return_value = {}
             db.return_value.stopped_turns.return_value = [
                 Mock(thread_id="guarded", turn_id="stopped", stopped_at=None)]
+            # Distinct polls, even on systems with coarse time.time() resolution.
+            fetched = reserve.time.time()
             d._quota_snapshot = Mock(side_effect=[
-                QuotaSnapshot(True, Window(98, 1), Window(25)),
-                QuotaSnapshot(True, Window(0), Window(25))])
+                QuotaSnapshot(True, Window(98, 1), Window(25), fetched_at=fetched - 30),
+                QuotaSnapshot(True, Window(0), Window(25), fetched_at=fetched)])
             d.tick()
             d._launch_continue.assert_not_called()
             self.assertEqual(self.t.phase_reason, "reserve")
@@ -94,7 +107,7 @@ class ReserveTest(unittest.TestCase):
             save_state(self.state)
             self.state = load_state(str(path))
             self.assertEqual(reserve.wait_for_release(path, "other"), {})
-            samples = iter([(2, 98, 201), (2, 0, 501)])
+            samples = iter([(2, 98, 120), (2, 0, 150)])
 
             def tick(_):
                 self.sample(*next(samples))

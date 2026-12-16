@@ -333,7 +333,7 @@ class TestDaemonAdoptsPreWatchInterruption(_DaemonHarness):
     def fixture_rows(self, now):
         from datetime import datetime, timedelta
         from tests.test_detect import err_payload, NOW_S
-        ended = int(now) - 3 * 86400
+        ended = int(now) - 3 * 3600
         reset = datetime.fromtimestamp(ended).astimezone() + timedelta(hours=1)
         turns = [
             ("t-plain-thread", "turn-before-watch", "failed",
@@ -458,6 +458,8 @@ class TestDaemonIgnoresOldStoppedTurn(_DaemonHarness):
         self.assertIsNotNone(t)
         self.assertEqual(t.last_outcome, "")
         self.assertIsNone(t.continued_turn_id)
+        self.assertFalse(t.tracked)
+        self.assertTrue(t.idle_closed)
         self.assertEqual(t.total_resumes, 0)
         self.assertFalse(os.path.exists(argv_log))
 

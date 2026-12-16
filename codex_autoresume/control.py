@@ -22,7 +22,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .state import arm_thread, load_state, save_state
+from .state import GUARD_LOCK, arm_thread, disarm_thread, load_state, save_state
 from . import __version__
 
 # a card the user placed by hand keeps its slot this long, then rejoins
@@ -424,6 +424,7 @@ transition:opacity .16s ease;z-index:9999;text-align:left}
 .tip.end:after,.tipn.end:after{left:auto;right:-8px;transform:none}
 .tip.start:after{left:-8px;transform:none}
 .sw{position:relative;width:40px;height:22px;display:inline-block;flex:none}
+.sw input:disabled+i{opacity:.4;cursor:not-allowed}
 .sw input{opacity:0;width:0;height:0}
 .sw i{position:absolute;inset:0;background:var(--swbg);border-radius:999px;
 border:1px solid var(--glass-brd-soft);box-shadow:inset 0 1px 3px rgba(0,0,0,.2);
@@ -588,15 +589,14 @@ credits:"重置赠送",forecast:"预告",landed:"到账",
 news:"动态",logs:"日志",logWin:"近 7 天",logEmpty:"暂无日志",newsEmpty:"暂无动态（近 48 小时）",pauseAll:"暂停守护",resumeAll:"恢复守护",
 recent:"近期会话",showRecent:"显示数量",
 noThread:"暂无近期会话——在 Codex 里打开一个对话，面板会自动刷新",
-guard:"守护",weekly:"跨周",card:"重置卡",noneC:"（无）",creditsExpTip:"所有重置赠送中最早到期的一张（到期即作废）",
+guard:"守护",weekly:"跨周",excluded:"排除",card:"重置卡",noneC:"（无）",creditsExpTip:"所有重置赠送中最早到期的一张（到期即作废）",
 acctOther:"其他账号",acctOtherTip:"该会话属于另一个工作空间；面板额度与兑卡来自当前读取的账号",
-creditArmed:"已就绪：周额度耗尽时会自动消耗一张重置卡",creditNoCard:"没有可用的重置卡",creditNotWaiting:"该会话当前不是在等周额度",creditRedeeming:"正在消耗重置卡…",creditPending:"等待额度快照；满足条件后会自动消耗",creditOff:"已关闭重置卡自动消耗",
 model:"模型",inherit:"继承",rsn:"推理",prompt:"继续指令",resetD:"恢复默认",
 lastUpd:"最近",resumed:"成功恢复",times:" 次",tryPfx:"（尝试 ",trySfx:"）",
 
-tipGuard:"打开则表示 5h 额度耗尽后自动继续任务",
+tipGuard:"任务运行时自动开启，超过 24 小时无活动后关闭。长期停用请选“排除”。",
 tipWeekly:"打开则表示守护开启时周额度重置后也自动继续任务",
-tipCard:"周额度耗尽且账户有官方重置卡时，自动消耗一张以继续任务",
+tipExclude:"关闭守护和跨周，并阻止此会话自动开启，直到取消排除。",
 quotaNA:"额度快照暂不可用（网络波动），守护仍按重置时间正常工作",
 postAt:"动态发布时间",exhausted:"已耗尽",newsWin:"近 48 小时",clkLocal:"本机",clkPT:"PT",stRunning:"运行中",stWaiting:"等待额度",
 tipModel:"每次自动恢复时使用的模型/推理强度；选「继承」则沿用对话自身设置",
@@ -636,15 +636,14 @@ credits:"Reset credits",forecast:"Forecast",landed:"Landed",
 news:"News",logs:"Log",logWin:"last 7 days",logEmpty:"No log entries yet",newsEmpty:"No news in the last 48h",pauseAll:"Pause guard",resumeAll:"Resume guard",
 recent:"Recent conversations",showRecent:"Show",
 noThread:"No recent conversations — open one in Codex; the panel refreshes automatically",
-guard:"Auto-resume",weekly:"Weekly",card:"Credits",noneC:"(none)",
+guard:"Auto-resume",weekly:"Weekly",excluded:"Exclude",card:"Credits",noneC:"(none)",
 acctOther:"Other account",acctOtherTip:"This thread belongs to another workspace; the panel quota and credits come from the account the guard reads",
-creditArmed:"Armed: spends a reset credit when the weekly quota runs out",creditNoCard:"No reset credits available",creditNotWaiting:"This conversation is not waiting on the weekly quota",creditRedeeming:"Redeeming a reset credit…",creditPending:"Waiting for a quota snapshot; the credit will be spent automatically",creditOff:"Reset-credit auto spend off",
 creditsExpTip:"Expiry of the reset credit that expires first",model:"Model",inherit:"Inherit",rsn:"Reasoning",prompt:"Resume prompt",
 resetD:"Reset",lastUpd:"Last",resumed:"resumed",times:"×",tryPfx:" (",
 trySfx:" tries)",
-tipGuard:"On: automatically continue this thread when the 5h quota resets",
+tipGuard:"Turns on for new tasks and off after 24 hours of inactivity. Use Exclude to stay off.",
 tipWeekly:"On: also continue after the weekly quota resets (Auto-resume on)",
-tipCard:"When the weekly quota runs out, spend a reset credit to keep going",
+tipExclude:"Disable both switches and prevent automatic guarding until exclusion is removed.",
 quotaNA:"Quota snapshot unavailable — resets are still tracked",
 postAt:"post publication time",exhausted:"Exhausted",newsWin:"last 48h",clkLocal:"Local",clkPT:"PT",stRunning:"Running",stWaiting:"Waiting for quota",
 tipModel:"Model/reasoning used for every automatic resume; Inherit keeps the conversation's own settings",
@@ -1069,14 +1068,6 @@ document.addEventListener("pointerup",function(){
 if(!window.__pressing)return;
 window.__pressing=false;window.__interactUntil=Date.now()+THREADS_HOLD_MS},true);
 document.addEventListener("pointercancel",function(){window.__pressing=false},true);
-/* the card list may be frozen while the user types or drags; account-level
-   numbers must still follow the header instead of showing stale values */
-function patchCardCredits(s){
-var q=(s&&s.quota)||{};
-var n=(q.credits_count!==undefined)?q.credits_count:q.credits;
-var txt=(n?("×"+n):L("noneC"));
-var els=document.querySelectorAll("#threads .ccred");
-for(var i=0;i<els.length;i++){els[i].textContent=txt}}
 /* goal completion, stage ends and ordinary-thread delivery are DIFFERENT
    states; the pill is the one place the panel says which one it is */
 function phaseInfo(t){
@@ -1525,13 +1516,10 @@ var tries=(t.attempts&&t.attempts>t.resumes)?(L("tryPfx")+t.attempts+L("trySfx")
 var oc=t.last_outcome;
 var ocMap={"goal_continue":"goalOK","uia_continue":"uiaOK","continued":"contOK","writer_busy":"writerBusy","usage_limit":"quotaWait","capacity_wait":"capacityWait","server_overloaded":"capacityWait","overloaded":"capacityWait"};
 var ocTxt=oc?(L(ocMap[oc]||"")!==ocMap[oc]?L(ocMap[oc]):esc(oc)):"";
-var cq0=s.quota||{};
-var cc0=(cq0.credits_count!==undefined)?cq0.credits_count:cq0.credits;
-var cInfo=(cc0?("×"+cc0):L("noneC"));
-var cardSwitch='<div class="ctl tipn end" data-tip="'+esc(L("tipCard"))+'">'+
-'<label class="sw"><input type="checkbox"'+(t.reset_card?" checked":"")+
-' onchange="setT(\''+jsq(t.id)+'\',{reset_card:this.checked})"><i></i></label>'+
-'<label>'+L("card")+'</label><span class="ccred" style="font-size:11px;color:var(--dim)">'+cInfo+"</span></div>";
+var excludeSwitch='<div class="ctl tipn end" data-tip="'+esc(L("tipExclude"))+'">'+
+'<label class="sw"><input type="checkbox" aria-label="'+L("excluded")+'"'+(t.excluded?" checked":"")+
+' onchange="setT(\''+jsq(t.id)+'\',{excluded:this.checked})"><i></i></label>'+
+'<label>'+L("excluded")+"</label></div>";
 var promptRow="";
 if(!t.is_goal){
 promptRow='<div class="prow"><label style="font-size:12px;color:var(--dim)">'+L("prompt")+"</label>"+
@@ -1587,14 +1575,14 @@ esc((t.title||"")||String(t.id||"").slice(0,13))+'</span><span class="tbadges">'
 (ocTxt?(" · "+ocTxt):"")+"</div>"+
 '<div class="controls">'+
 '<div class="ctl tip start" data-tip="'+esc(L("tipGuard"))+'">'+
-'<label class="sw"><input type="checkbox"'+(t.guard?" checked":"")+
+'<label class="sw"><input type="checkbox" aria-label="'+L("guard")+'"'+(t.excluded?" disabled":"")+(t.guard?" checked":"")+
 ' onchange="setT(\''+jsq(t.id)+'\',{guard:this.checked})"><i></i></label>'+
 '<label>'+L("guard")+"</label></div>"+
 '<div class="ctl tip" data-tip="'+esc(L("tipWeekly"))+'">'+
-'<label class="sw"><input type="checkbox"'+(t.weekly?" checked":"")+
+'<label class="sw"><input type="checkbox" aria-label="'+L("weekly")+'"'+(t.excluded?" disabled":"")+(t.weekly?" checked":"")+
 ' onchange="setT(\''+jsq(t.id)+'\',{weekly:this.checked})"><i></i></label>'+
 '<label>'+L("weekly")+"</label></div>"+
-cardSwitch+"</div>"+
+excludeSwitch+"</div>"+
 '<div class="controls2">'+modelCtl+rsel+prioCtl+"</div>"+promptRow+"</div>";
 }
 /* Rebuild only when the rendered content actually changed, and never while
@@ -1606,7 +1594,7 @@ if(!blocked){
  if(rows!==threadsSig){threadsSig=rows;
   document.getElementById("threads").innerHTML=rows||
   '<div class="card empty">'+L("noThread")+"</div>"}}
-else{patchCardCredits(s)}
+
 }).catch(function(e){
 if(window.__updating){
  hinfoParts().rows.innerHTML=
@@ -1621,6 +1609,14 @@ if(r&&r.error){toast(r.error);refresh();return}
 var s=window.__s;
 if(s&&s.threads){for(var i=0;i<s.threads.length;i++){var t=s.threads[i];
 if(t.id!==id)continue;
+if("excluded" in o||("guard" in o&&!o.guard)||r.excluded){
+ t.excluded=!!r.excluded;
+ if("guard" in r)o.guard=r.guard;
+ if("weekly" in r)o.weekly=r.weekly;
+ var container=document.getElementById("tc_"+id);
+ var inputs=container&&container.querySelectorAll?container.querySelectorAll(".controls input"):[];
+ for(var k=0;k<2&&k<inputs.length;k++){
+  inputs[k].disabled=t.excluded;inputs[k].checked=k?!!r.weekly:!!r.guard}}
 if("guard" in o){t.guard=!!o.guard;
 if(t.guard){t.phase="watching";t.phase_reason=""}
 else{t.phase="";t.phase_reason="";t.run=null}
@@ -1628,15 +1624,12 @@ var c=document.getElementById("tc_"+id);
 if(c){c.classList.toggle("guard",!!t.guard);
 var tb=c.querySelector(".tbadges");if(tb)tb.innerHTML=badgesHtml(t)}}
 if("weekly" in o)t.weekly=!!o.weekly;
-if("reset_card" in o)t.reset_card=!!o.reset_card;
+
 if("model" in o)t.model=o.model;
 if("effort" in o)t.effort=o.effort;
 if("prompt" in o)t.prompt=o.prompt;
 if("priority" in o)t.priority=parseInt(o.priority,10)||0}}
-var cs=(o.reset_card&&r&&r.credit)?r.credit.state:"";
-var cm={armed:"creditArmed",no_credits:"creditNoCard",not_waiting:"creditNotWaiting",redeeming:"creditRedeeming",pending:"creditPending",off:"creditOff"}[cs];
-toast(cm?L(cm):L("upd"));
-if(cs==="redeeming")setTimeout(refresh,1500)
+toast(L("upd"))
 }).catch(function(){toast(L("errFail"))})}
 function resetPrompt(id){api("/api/threads/"+id,{prompt:""}).then(function(){
 var el=document.getElementById("pp_"+id.slice(0,8));if(el)el.value="";
@@ -1876,6 +1869,7 @@ class ControlApi:
                 "goal_status": (goal or {}).get("status"),
                 "guard": bool(t and (t.tracked or t.manual)),
                 "weekly": bool(tc.get("weekly_resume")),
+                "excluded": bool(t and t.excluded),
                 "model": tc.get("model") or "",
                 "effort": tc.get("reasoning_effort") or "",
                 "prompt": tc.get("prompt") or "",
@@ -2068,23 +2062,26 @@ class ControlApi:
         return {"paused": paused}
 
     def set_thread(self, thread_id: str, payload: dict) -> dict:
+        with GUARD_LOCK:
+            return self._set_thread_locked(thread_id, payload)
+
+    def _set_thread_locked(self, thread_id: str, payload: dict) -> dict:
         st = self.daemon.state
         t = st.thread(thread_id)
-        if "guard" in payload:
-            if payload["guard"]:
-                arm_thread(t)
-            else:
-                t.manual = False
-                t.tracked = False
-                t.phase = ""
-                t.phase_reason = ""
-                t.phase_at = None
-                t.phase_turn_id = None
-                t.resume_floor_turn_id = None
-                t.resume_floor_open = False
-                t.delivered_turn_id = None
-        if "weekly" in payload:
-            t.guard_weekly = bool(payload["weekly"])
+        if "excluded" in payload:
+            t.excluded = bool(payload["excluded"])
+            t.auto_turn_id = None
+        if t.excluded:
+            disarm_thread(t)
+            t.guard_reset_card = False
+        else:
+            if "guard" in payload:
+                if payload["guard"]:
+                    arm_thread(t)
+                else:
+                    disarm_thread(t)
+            if "weekly" in payload:
+                t.guard_weekly = bool(payload["weekly"])
         if "model" in payload:
             t.guard_model = str(payload["model"] or "") or None
         if "effort" in payload:
@@ -2092,7 +2089,7 @@ class ControlApi:
         if "prompt" in payload:
             t.guard_prompt = str(payload["prompt"] or "").strip() or None
         if "reset_card" in payload:
-            t.guard_reset_card = bool(payload["reset_card"])
+            t.guard_reset_card = not t.excluded and bool(payload["reset_card"])
         if "priority" in payload:
             try:
                 prio = int(payload["priority"])
@@ -2106,7 +2103,7 @@ class ControlApi:
             t.ui_pin = pin
         save_state(st)
         self.daemon._state_mtime = os.path.getmtime(st.state_path)
-        resp = {"thread": thread_id, "guard": t.manual,
+        resp = {"thread": thread_id, "guard": t.manual, "excluded": t.excluded,
                 "weekly": t.guard_weekly, "model": t.guard_model,
                 "effort": t.guard_effort, "prompt": t.guard_prompt,
                 "reset_card": t.guard_reset_card, "priority": t.priority,

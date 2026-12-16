@@ -1130,20 +1130,13 @@ setTimeout(function(){
         self.assertIn('if(!t.guard&&p!=="stopped")', _fn(js, "phaseInfo"))
 
 
-class PanelCreditFeedbackTest(unittest.TestCase):
-    """The Credits switch must say whether it can act right now."""
-
-    def test_states_are_mapped_and_bilingual(self):
+class PanelExclusionTest(unittest.TestCase):
+    def test_exclusion_replaces_credit_switch(self):
         from codex_autoresume.control import PANEL_HTML
-        self.assertIn('var cm={armed:"creditArmed",no_credits:"creditNoCard"',
-                      PANEL_HTML)
-        self.assertIn('toast(cm?L(cm):L("upd"))', PANEL_HTML)
-        self.assertIn('if(cs==="redeeming")setTimeout(refresh,1500)',
-                      PANEL_HTML)
-        for key in ("creditArmed", "creditNoCard", "creditNotWaiting",
-                    "creditRedeeming", "creditPending", "creditOff"):
-            self.assertEqual(PANEL_HTML.count(key + ":"), 2,
-                             key + " must exist in both language dicts")
+        self.assertNotIn("reset_card:this.checked", PANEL_HTML)
+        self.assertIn("excluded:this.checked", PANEL_HTML)
+        self.assertEqual(PANEL_HTML.count('t.excluded?" disabled":""'), 2)
+        self.assertEqual(PANEL_HTML.count("tipExclude:"), 2)
 
 
 class PanelAppHoldBadgeTest(unittest.TestCase):
@@ -1232,14 +1225,6 @@ console.log(JSON.stringify({logHtml:logHtml,logWin:logWin,logOn:logOn,
         self.assertNotIn("Spent one", got["newsHtml"])
         self.assertEqual(got["newsWin"], "last 48h")
         self.assertEqual(got["newsOn"], "on")
-
-
-class PanelCardCreditsTest(unittest.TestCase):
-    def test_cards_patch_credits_in_place(self):
-        from codex_autoresume.control import PANEL_HTML
-        self.assertIn('class="ccred"', PANEL_HTML)
-        self.assertIn("function patchCardCredits", PANEL_HTML)
-        self.assertIn("patchCardCredits(s)", PANEL_HTML)
 
 
 class PanelCardClickGuardTest(unittest.TestCase):

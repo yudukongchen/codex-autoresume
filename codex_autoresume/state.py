@@ -9,6 +9,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+# Serialize guard transitions from the poll loop and panel request threads.
+GUARD_LOCK = threading.RLock()
 STATE_VERSION = 1
 LOCK_STALE_SEC = 600
 
@@ -20,9 +22,14 @@ class StateError(Exception):
 @dataclass
 class ThreadState:
     tracked: bool = False
-    manual: bool = False                # armed explicitly via `watch`/UI
+    manual: bool = False  # armed for the full guard, including the quota hook
+    excluded: bool = False
+    idle_closed: bool = False
+    auto_turn_id: str | None = None
+    last_task_at: float = 0.0
     # None = open, 0 = low quota without a known reset time.
     reserve_until: int | None = None
+    reserve_sample_at: float = 0.0  # newest low reading, including across restarts
     is_goal: bool = False
     # per-thread overrides set from the control UI (state-level; merged over
     # config threads table)
@@ -109,6 +116,18 @@ class ThreadState:
         return True
 
 
+def disarm_thread(t: ThreadState) -> None:
+    t.manual = t.tracked = False
+    t.guard_weekly = False
+    t.reserve_until = t.next_wake_iso = None
+    t.phase = t.phase_reason = ""
+    t.phase_at = t.phase_turn_id = None
+    t.resume_floor_turn_id = t.delivered_turn_id = t.resume_ok_until = None
+    t.resume_floor_open = False
+    t.last_kind = ""
+    t.last_reset_at = None
+
+
 def arm_thread(t: ThreadState) -> None:
     """Explicit guard enable: retry from a clean slate.
 
@@ -117,6 +136,9 @@ def arm_thread(t: ThreadState) -> None:
     did not have. A thread parked after repeated failures becomes eligible
     again the moment the user asks for it.
     """
+    if t.excluded:
+        return
+    t.idle_closed = False
     t.manual = True
     t.tracked = True
     t.fail_streak = 0
@@ -222,6 +244,8 @@ def load_state(state_path: str) -> WatcherState:
             for tid, t in raw.get("threads", {}).items():
                 ts = ThreadState(**{k: v for k, v in t.items()
                                     if k in ThreadState.__dataclass_fields__})
+                if ts.excluded or ts.idle_closed:
+                    disarm_thread(ts)
                 if not ts.success_resumes and not stats_reset_at:
                     # migrate older state (no counter yet): derive successes
                     # from the recorded history

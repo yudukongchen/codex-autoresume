@@ -124,6 +124,9 @@ def cmd_watch(args) -> int:
             print("thread not found: %s" % tid)
             continue
         ts = st.thread(info.id)
+        if ts.excluded:
+            print("excluded / 已排除: %s" % info.id)
+            continue
         arm_thread(ts)
         ts.is_goal = bool(args.goal or ts.is_goal)
         applied.append(info.id)

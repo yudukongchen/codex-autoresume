@@ -25,7 +25,8 @@ from .reserve import update_holds
 from .resume import (ResumeOutcome, build_exec_resume_command,
                      build_probe_command, build_queue_command,
                      classify_output, run_command)
-from .state import InstanceLock, WatcherState, load_state, save_state
+from .state import (GUARD_LOCK, InstanceLock, WatcherState, arm_thread, disarm_thread,
+                    load_state, save_state)
 
 log = logging.getLogger("codex-autoresume")
 
@@ -87,6 +88,7 @@ class Daemon:
             self.codex_bin = find_codex_bin(cfg["general"]["codex_bin"])
         except CodexEnvError:
             self.codex_bin = ""  # an app upgrade can temporarily remove the CLI
+        self._activity_since = time.time()
         self._heartbeat = time.monotonic()
         self._cycle_error = "starting"
         self._quota_failed = False
@@ -414,7 +416,8 @@ class Daemon:
         # must still be able to offer an update in the panel
         self.update_info()
         now = _now()
-        self._sync_external_edits()
+        with GUARD_LOCK:
+            self._sync_external_edits()
         self._prune_event_log()
         if self.state.paused:
             log.debug("paused; skipping tick")
@@ -440,6 +443,9 @@ class Daemon:
                                       "blocked")}
         busy = codex.busy_threads()
         latest = self._latest_turns(codex)
+        eligible = codex.conversation_ids()
+        with GUARD_LOCK:
+            self._update_activity(latest, busy, eligible, now.timestamp(), goal_statuses)
 
         # Explicitly armed conversations: an interruption recorded before
         # the guard was enabled is seeded as history at cold start, so no
@@ -482,7 +488,8 @@ class Daemon:
                 t.overload_streak += 1
             if e.reset_at is not None:
                 t.last_reset_at = e.reset_at.isoformat()
-            self._maybe_track(t, e)
+            with GUARD_LOCK:
+                self._maybe_track(t, e)
             if (id(e) in detected_ids
                     and e.kind in ("usage_primary", "usage_weekly",
                                    "goal_limited")
@@ -539,8 +546,9 @@ class Daemon:
         for gid in goal_threads:
             t = self.state.thread(gid)
             t.is_goal = True
-            if t.manual and (not t.tracked or t.last_kind == ""):
-                t.tracked = True
+            if t.excluded or t.idle_closed:
+                continue
+            if t.manual and not t.last_kind:
                 t.last_kind = "goal_limited"
                 log.info("re-armed user-guarded goal thread %s (status "
                          "parked again)", gid[:8])
@@ -660,7 +668,67 @@ class Daemon:
 
         self._reap_finished_resumes()
 
+    def _update_activity(self, latest, busy, eligible, now, goal_statuses=None):
+        """Observe each turn once, including short jobs between consecutive scans."""
+        if not self.cfg["general"]["enabled"]:
+            return
+        changed = False
+        for tid, turn in latest.items():
+            t = self.state.threads.get(tid)
+            if t and t.excluded:
+                continue
+            activity = max(turn.started_at or 0, turn.completed_at or 0,
+                           (turn.last_item_ms or 0) / 1000)
+            if t:
+                t.last_task_at = max(t.last_task_at, activity)
+            running = turn.status == "inProgress" and (
+                tid in busy or (turn.started_at or 0) >= now - 900)
+            if not running and (turn.started_at or 0) < int(self._activity_since):
+                continue
+            if (tid not in eligible or now - activity > 86400
+                    or thread_config(self.cfg, tid)["enabled"] is False):
+                continue
+            t = self.state.thread(tid)
+            if t.excluded or (t.auto_turn_id == turn.turn_id and not t.idle_closed):
+                continue
+            if not t.manual or not t.tracked:
+                arm_thread(t)
+            t.guard_weekly = True
+            t.auto_turn_id = turn.turn_id
+            t.last_task_at = activity
+            changed = True
+        for tid, t in list(self.state.threads.items()):
+            if t.excluded or not (t.manual or t.tracked or t.guard_weekly):
+                continue
+            turn = latest.get(tid)
+            goal = (goal_statuses or {}).get(tid)
+            # All armed threads can carry a reserve flag, even delivered
+            # ones. Only an unfinished task waiting on quota counts as active.
+            if (t.tracked and tid in eligible and goal not in ("complete", "paused")
+                    and (goal == "usage_limited"
+                         or (turn and turn.status == "inProgress"
+                             and t.reserve_until is not None)
+                         or (turn and turn.status == "failed"
+                             and t.last_kind in ("usage_primary", "usage_weekly")
+                             and t.last_turn_id in (None, turn.turn_id)
+                             and (t.reserve_until is not None
+                                  or t.phase_reason == "quota")))):
+                t.last_task_at = now
+            if not t.last_task_at:
+                t.last_task_at = now  # legacy entry with no remaining turn history
+            if now - t.last_task_at > 86400:
+                t.idle_closed = True
+                disarm_thread(t)
+                changed = True
+        if latest:
+            self._activity_since = now
+        if changed:
+            # Publish before network requests so the tool hook sees new guards.
+            save_state(self.state)
+
     def _maybe_track(self, t, e) -> None:
+        if t.excluded or t.idle_closed:
+            return
         if t.manual:
             t.tracked = True
             return
@@ -1334,7 +1402,7 @@ class Daemon:
         from .timeparse import classify_window
         out = []
         for tid, t in self.state.threads.items():
-            if not t.guard_reset_card:
+            if t.excluded or t.idle_closed or not t.guard_reset_card:
                 continue
             if t.last_kind in ("usage_weekly", "goal_limited"):
                 out.append((tid, t))
@@ -1972,8 +2040,6 @@ class Daemon:
                     exhausted_changed = True
             if events:
                 st.reset_events = (st.reset_events or [])[-19:] + events
-                save_state(st)
-                self._state_mtime = os.path.getmtime(st.state_path)
                 for ev in events:
                     log.info("reset observed: %s window rolled over at %s",
                              ev["kind"], ev["at"])
@@ -1986,7 +2052,22 @@ class Daemon:
                     # the window really rolled: its interruption evidence is
                     # spent, snapshots are authoritative again
                     self._clear_limit(ev["kind"])
-            elif exhausted_changed or cur_p is not None or cur_s is not None:
+                    # Otherwise the next poll restores this same block from
+                    # the failed turn, even after an early manual refill.
+                    from .timeparse import classify_window
+                    for t in st.threads.values():
+                        if not t.last_reset_at or t.last_kind not in (
+                                "usage_primary", "usage_weekly", "goal_limited"):
+                            continue
+                        try:
+                            reset = datetime.fromisoformat(t.last_reset_at)
+                        except ValueError:
+                            continue
+                        window = ("weekly" if t.last_kind == "usage_weekly"
+                                  else classify_window(reset))
+                        if window == ev["kind"]:
+                            t.last_reset_at = None
+            if events or exhausted_changed or cur_p is not None or cur_s is not None:
                 # persist moved baselines and exhaustion state even without
                 # a rollover event
                 save_state(st)
@@ -2030,6 +2111,8 @@ class Daemon:
             if cur is None:
                 st.threads[tid] = ts
             else:
+                cur.excluded = ts.excluded
+                cur.idle_closed = ts.idle_closed
                 if ts.manual and not cur.manual:
                     # explicit re-arm via the CLI: retry from a clean slate
                     cur.fail_streak = 0
@@ -2065,7 +2148,7 @@ class Daemon:
     def _launch_resume(self, thread_id: str, t, decision, info) -> bool:
         """Returns True when the resume was submitted (the priority gate
         treats a submitted resume as an active high-priority task)."""
-        if self._update_started:
+        if self._update_started or t.excluded or t.idle_closed:
             return False
         # send-time recheck: an interruption may have established a window
         # limit while this decision was being made
@@ -2171,7 +2254,7 @@ class Daemon:
         turn/start with an empty input, which is the protocol twin of
         that button.
         """
-        if self._update_started:
+        if self._update_started or t.excluded or t.idle_closed:
             return False
         lim = self._active_limit()
         if lim is not None:
@@ -2203,6 +2286,8 @@ class Daemon:
     def _do_continue(self, thread_id: str, turn_id: str) -> None:
         try:
             t = self.state.thread(thread_id)
+            if t.excluded or t.idle_closed:
+                return
             if self.cfg["general"]["dry_run"]:
                 log.info("[dry-run] would continue stopped turn %s of %s",
                          turn_id[:8], thread_id[:8])
@@ -2364,6 +2449,8 @@ class Daemon:
             r = self.cfg["resume"]
             prompt = decision.prompt or r["prompt_generic"]
             t = self.state.thread(thread_id)
+            if t.excluded or t.idle_closed:
+                return
             lim = self._active_limit()
             if lim is not None:
                 window, until = lim
@@ -2414,6 +2501,8 @@ class Daemon:
                         outcome = probe
                         self._record(thread_id, outcome, model)
                         return
+                if t.excluded or t.idle_closed:
+                    return
                 outcome = run_command(
                     argv, timeout=float(self.cfg["general"]["resume_timeout_sec"]))
                 if (outcome.kind == "writer_conflict"
@@ -2433,6 +2522,8 @@ class Daemon:
                     log.info("%s writer conflict; falling back to codex queue",
                              thread_id[:8])
                     argv = build_queue_command(self.codex_bin, thread_id, prompt)
+                    if t.excluded or t.idle_closed:
+                        return
                     outcome = run_command(
                         argv,
                         timeout=float(self.cfg["general"]["resume_timeout_sec"]))
@@ -2503,6 +2594,8 @@ class Daemon:
                 save_state(self.state)
                 return True
             self._capture_resume_floor(thread_id, t)
+            if t.excluded or t.idle_closed:
+                return False
             result = goal_continue(self.codex_bin, thread_id,
                                    model=decision.model,
                                    effort=decision.reasoning_effort)
